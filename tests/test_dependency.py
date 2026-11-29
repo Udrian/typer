@@ -65,7 +65,7 @@ class SyncProjectVersionTests(TempDirTestCase):
 class ManipulateProjectTests(unittest.TestCase):
     def call(self, dependency_, projectType=""):
         xml = parseXml()
-        with mock.patch("scripts.dependency.resolveNuget") as nuget, \
+        with mock.patch("scripts.dependency.resolveNuget", return_value=False) as nuget, \
                 mock.patch("scripts.dependency.resolveTypeODep", return_value=True) as typeo:
             result = dependency.manipulateProject(xml, "a.csproj", "path.csproj", dependency_, projectType)
         return result, nuget, typeo
@@ -101,11 +101,13 @@ class ManipulateProjectTests(unittest.TestCase):
             result, _, _ = self.call(dep("Udrian@A-1.0"), projectType)
             self.assertTrue(result, projectType)
 
-    def test_nuget_dependency_is_resolved_and_never_requires_save(self):
+    def test_nuget_dependency_returns_resolver_result(self):
         result, nuget, typeo = self.call(dep("Pkg-1.0;nuget"))
         self.assertFalse(result)
         nuget.assert_called_once()
         typeo.assert_not_called()
+        with mock.patch("scripts.dependency.resolveNuget", return_value=True):
+            self.assertTrue(dependency.manipulateProject(parseXml(), "a.csproj", "path.csproj", dep("Pkg-1.0;nuget"), ""))
 
     def test_plain_dependency_goes_to_typeo_resolution(self):
         result, nuget, typeo = self.call(dep("Udrian@A-1.0"))
@@ -127,10 +129,19 @@ class ResolveNugetTests(unittest.TestCase):
             dependency.resolveNuget(parseXml(self.PACKAGES), "a.csproj", dep("Pkg-1.0;nuget"))
         system.assert_not_called()
 
-    def test_different_version_is_added(self):
+    def test_different_version_is_updated_without_losing_metadata(self):
+        xml = parseXml(CSPROJ.replace("</Project>", """
+            <ItemGroup><PackageReference Include="Pkg" Version="1.0" Condition="'$(Configuration)' == 'Debug'">
+              <PrivateAssets>all</PrivateAssets>
+            </PackageReference></ItemGroup></Project>"""))
         with mock.patch("scripts.dependency.os.system") as system:
-            dependency.resolveNuget(parseXml(self.PACKAGES), "a.csproj", dep("Pkg-2.0;nuget"))
-        system.assert_called_once_with("dotnet add a.csproj package Pkg -v 2.0")
+            changed = dependency.resolveNuget(xml, "a.csproj", dep("Pkg-2.0;nuget"))
+        system.assert_not_called()
+        package, = xml.getElementsByTagName("PackageReference")
+        self.assertTrue(changed)
+        self.assertEqual(package.getAttribute("Version"), "2.0")
+        self.assertEqual(package.getAttribute("Condition"), "'$(Configuration)' == 'Debug'")
+        self.assertEqual(package.getElementsByTagName("PrivateAssets")[0].firstChild.data, "all")
 
 
 class ResolveTypeODepTests(unittest.TestCase):
@@ -431,6 +442,34 @@ class DoTests(TempDirTestCase):
             "ResolveStamp": "stamp", "BuildStamp": None,
             "Modules": [{"Author": author, "Name": name, "Version": version}
                         for author, name, version in entries]}))
+
+    def test_ignore_cached_selection_uses_declared_version(self):
+        self.makeModule("Core", "1.0")
+        self.makeModule("Core", "2.0")
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Core-2.0"]})
+        self.writeResolvedModules([("Udrian", "Core", "1.0")])
+        with mock.patch("scripts.dependency.os.system"), \
+                mock.patch("scripts.dependency.downloadAndExtractDependency") as download:
+            dependency.do(argparse.Namespace(projectPath=self.proj, cachePath=self.cache, ignoreResolvedModules=True))
+        download.assert_not_called()
+        refs = xmler.load(self.path("proj/Foo/Foo.csproj")).getElementsByTagName("ProjectReference")
+        self.assertIn("/Core/2.0/", refs[0].getAttribute("Include"))
+
+    def test_repairs_missing_internal_project_reference_without_duplicates(self):
+        self.makeProject({"name": "Foo", "version": "1", "project": [
+            {"Name": "Foo"}, {"Name": "FooDev", "type": "dev"},
+            {"Name": "FooTest", "type": "test", "depends_on": ["Foo", "FooDev"]}]})
+        testProject = self.path("proj/FooTest/FooTest.csproj")
+        self.write("proj/FooTest/FooTest.csproj", CSPROJ.replace("</Project>",
+                   '<ItemGroup><ProjectReference Include="../Foo/Foo.csproj"/></ItemGroup></Project>'))
+        self.run_do()
+        self.run_do()
+        refs = xmler.load(testProject).getElementsByTagName("ProjectReference")
+        paths = {os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(testProject),
+                 r.getAttribute("Include").replace("\\", os.sep)))) for r in refs}
+        self.assertEqual(len(refs), 2)
+        self.assertEqual(paths, {os.path.normcase(self.path("proj/Foo/Foo.csproj")),
+                                 os.path.normcase(self.path("proj/FooDev/FooDev.csproj"))})
 
     def test_cached_versions_are_used_across_transitive_modules_and_repeated_runs(self):
         self.makeModule("Core", "2.0")

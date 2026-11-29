@@ -18,6 +18,7 @@ def find_solution_file(projectPath, projectName):
 def parse(parser):
     parser.add_argument('-p', '--projectPath', type=str, required=True, help="Path to project")
     parser.add_argument('--resolvedModules', type=str, help="Project TypeO/cache/modules.json to use for module versions")
+    parser.add_argument('--ignoreResolvedModules', action='store_true', help="Resolve declared dependencies without using the project cache")
     if os.name == 'nt':
         parser.add_argument('-c', '--cachePath',   type=str, default="",    help="Path to modules cache, defaults to '{{LOCALAPPDATA}}/TypeO/ModulesCache'")
     else:
@@ -25,7 +26,7 @@ def parse(parser):
 
 def do(args):
     resolvedPath = getattr(args, "resolvedModules", None)
-    if resolvedPath is None:
+    if resolvedPath is None and not getattr(args, "ignoreResolvedModules", False):
         candidate = os.path.join(args.projectPath, "TypeO", "cache", "modules.json")
         if os.path.isfile(candidate):
             resolvedPath = candidate
@@ -131,6 +132,7 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
     removedIncludes = set()
     for sub in project.projects:
         csPath = "{}/{}".format(args.projectPath, sub.csprojPath)
+        syncProjectReferences(csPath, args.projectPath, project, sub)
         syncProjectVersion(csPath, project, sub)
         removedIncludes |= removeStaleDependencies(csPath, expectedModules[sub.name], expectedNugets[sub.name])
         if resolvedPath is not None:
@@ -147,6 +149,33 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
         for sub in project.projects
     })
     syncSolution(slnPath, expectedSolutionProjects, modulecachepath, removedIncludes - stillUsed)
+
+def syncProjectReferences(csPath, projectPath, project, sub):
+    projects = {p.name: p for p in project.projects}
+    xml = xmler.load(csPath)
+    existing = {
+        os.path.normcase(os.path.abspath(os.path.join(
+            os.path.dirname(csPath), reference.getAttribute("Include").replace("\\", os.sep).replace("/", os.sep))))
+        for reference in xml.getElementsByTagName("ProjectReference")
+    }
+    missing = []
+    for name in sub.dependsOn:
+        if name not in projects:
+            raise ValueError("Project '{}' depends on unknown project '{}'".format(sub.name, name))
+        if name == sub.name:
+            raise ValueError("Project '{}' can't depend on itself".format(sub.name))
+        target = os.path.abspath(os.path.join(projectPath, projects[name].csprojPath))
+        if os.path.normcase(target) not in existing:
+            missing.append(os.path.relpath(target, os.path.dirname(csPath)))
+            existing.add(os.path.normcase(target))
+    if missing:
+        group = xml.createElement("ItemGroup")
+        for path in missing:
+            reference = xml.createElement("ProjectReference")
+            reference.setAttribute("Include", path)
+            group.appendChild(reference)
+        xml.documentElement.appendChild(group)
+        xmler.save(xml, csPath)
 
 def syncSolution(slnPath, expectedProjects, modulecachepath, removedProjects=()):
     """Reconcile the solution with TypeO module references, including previously failed updates."""
