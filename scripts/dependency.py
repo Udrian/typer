@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, urllib.request, zipfile, shutil
+import json, os, stat as stat_module, subprocess, sys, urllib.request, zipfile, shutil
 from scripts import product, xmler
 from copy import deepcopy
 from xml.dom import minidom
@@ -342,10 +342,13 @@ def downloadAndExtractDependency(dependency, localModulePath, resolvedPath=None,
     os.remove(localZipPath)
     os.removedirs(extractedDir)
 
+    pulledFiles = snapshotFiles(localModulePath)
+
     if resolvedPath is not None:
         typerPath = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "typer.py")
         subprocess.run([sys.executable, typerPath, "generate", "-p", os.path.abspath(localModulePath),
                         "-c", os.path.abspath(cachePath), "--resolvedModules", resolvedPath], check=True)
+        markReadOnly(pulledFiles)
         return
 
     os.system("git clone https://github.com/Udrian/typer.git {}/typer".format(localModulePath))
@@ -356,6 +359,25 @@ def downloadAndExtractDependency(dependency, localModulePath, resolvedPath=None,
     else:
         os.system("bash ./create_project_files.sh")
     os.chdir(oldcwd)
+    markReadOnly(pulledFiles)
+
+def snapshotFiles(root):
+    snapshot = {}
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(folder, name)
+            stat = os.stat(path)
+            snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
+
+def markReadOnly(snapshot):
+    """Marks the files pulled from git as read-only, skipping files that generation has since replaced or modified."""
+    for path, (mtime, size) in snapshot.items():
+        if not os.path.isfile(path):
+            continue
+        stat = os.stat(path)
+        if (stat.st_mtime_ns, stat.st_size) == (mtime, size):
+            os.chmod(path, stat.st_mode & ~(stat_module.S_IWUSR | stat_module.S_IWGRP | stat_module.S_IWOTH))
 
 def manipulateProject(csProjXML, csPath, localModuleProjectPath, dependency, projectType, allProjectTypes=None):
     if not dependency.appliesTo(projectType, allProjectTypes):
