@@ -1,4 +1,4 @@
-import argparse, io, json, os, shlex, subprocess, unittest, zipfile
+import argparse, io, json, os, subprocess, unittest, zipfile
 from unittest import mock
 
 from scripts import dependency, product, xmler
@@ -565,7 +565,23 @@ class DoTests(TempDirTestCase):
         refs = xmler.load(self.path("cache/Udrian/Top/1.0/Top/Top.csproj")).getElementsByTagName("ProjectReference")
         self.assertEqual(refs[0].getAttribute("Include"), "{}/Core/Core.csproj".format(local))
 
-    def test_module_prebuild_uses_main_typer_and_project_resolution_context(self):
+    def test_module_hook_does_not_retain_other_projects_resolution_cache(self):
+        self.makeModule("Top", "1.0")
+        moduleProject = "cache/Udrian/Top/1.0/Top/Top.csproj"
+        self.write(moduleProject, CSPROJ.replace("</Project>", """
+<Target Name="PreBuild" BeforeTargets="PreBuildEvent">
+  <Exec Command="typer dependency -p .."/>
+</Target></Project>"""))
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Top-1.0"]})
+        resolvedPath = self.writeResolvedModules([("Udrian", "Top", "1.0")])
+        self.run_do()
+        os.remove(resolvedPath)
+
+        command = ["dotnet", "msbuild", self.path(moduleProject), "-t:PreBuild", "-v:minimal", "-nologo"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_module_prebuild_uses_main_typer_without_project_resolution_context(self):
         self.makeModule("Core", "2.0")
         self.makeModule("Top", "1.0", dependencies=["Udrian@Core-1.0"])
         moduleProject = "cache/Udrian/Top/1.0/Top/Top.csproj"
@@ -581,20 +597,33 @@ class DoTests(TempDirTestCase):
         commands = [e.getAttribute("Command") for e in xmler.load(self.path(moduleProject)).getElementsByTagName("Exec")]
         self.assertEqual(commands[0], commands[1])
         self.assertEqual(commands[2], "echo custom")
-        argv = shlex.split(commands[0])
-        self.assertEqual(argv[1], os.path.join(os.path.dirname(os.path.dirname(dependency.__file__)), "typer.py"))
-        parser = argparse.ArgumentParser()
-        dependency.parse(parser)
-        args = parser.parse_args(argv[3:])
-        self.assertEqual(args.resolvedModules, os.path.abspath(resolvedPath))
-        with mock.patch("scripts.dependency.os.system"), mock.patch("scripts.dependency.downloadAndExtractDependency") as download:
-            dependency.do(args)
-        download.assert_not_called()
-        completed = subprocess.run(commands[0], shell=True, capture_output=True, text=True, timeout=30)
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-        self.assertNotIn("error", completed.stderr.lower())
+        self.assertIn(os.path.join(os.path.dirname(os.path.dirname(dependency.__file__)), "typer.py"), commands[0])
+        self.assertIn("$(MSBuildProjectDirectory)", commands[0])
+        self.assertNotIn(resolvedPath, commands[0])
+        self.assertNotIn("--resolvedModules", commands[0])
         refs = xmler.load(self.path(moduleProject)).getElementsByTagName("ProjectReference")
         self.assertIn("/Core/2.0/", refs[0].getAttribute("Include"))
+
+    def test_normal_resolution_repairs_and_deduplicates_old_hooks(self):
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": []})
+        project = "proj/Foo/Foo.csproj"
+        self.write(project, CSPROJ.replace("</Project>", """
+<Target Name="PreBuild">
+  <Exec Command="typer dependency --resolvedModules missing.json"/>
+  <Exec Command="typer dependency --resolvedModules missing.json"/>
+  <Exec Command="echo custom"/>
+</Target></Project>"""))
+        self.run_do()
+        self.run_do()
+        tasks = xmler.load(self.path(project)).getElementsByTagName("Exec")
+        self.assertEqual(len(tasks), 2)
+        self.assertNotIn("--resolvedModules", tasks[0].getAttribute("Command"))
+        self.assertEqual(tasks[1].getAttribute("Command"), "echo custom")
+        command = ["dotnet", "msbuild", self.path(project), "-t:PreBuild", "-v:minimal", "-nologo"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count("Fetching dependencies for 'Foo'"), 1)
+        self.assertIn("custom", result.stdout)
 
     def test_selected_download_receives_root_cache_context(self):
         self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Core-1.0"]})
@@ -618,9 +647,8 @@ class DoTests(TempDirTestCase):
   <Exec Command="typer dependency -p .."/>
   <Message Text="custom-task-ran" Importance="high"/>
 </Target></Project>""")
-        missingCache = self.path("missing modules.json")
-        dependency.updateResolutionHook(projectPath, self.path("prepared"), self.cache, missingCache)
-        dependency.updateResolutionHook(projectPath, self.path("prepared"), self.cache, missingCache)
+        dependency.updateResolutionHook(projectPath)
+        dependency.updateResolutionHook(projectPath)
         condition = xmler.load(projectPath).getElementsByTagName("Exec")[0].getAttribute("Condition")
         self.assertEqual(condition.count("$(TypeODependenciesResolved)"), 1)
 

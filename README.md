@@ -30,17 +30,19 @@ Reconciliation also keeps or restores every project declared by the solution's
 own `typeo.json`, including main, dev and test projects inside `ModulesCache`, and
 restores missing project references declared by `depends_on`.
 
-The cache context is passed to module generation and pre-build resolution using
-`--resolvedModules <path>`, also accepted by `generate`. Those pre-build hooks invoke
-the TypeR checkout performing the resolution, rather than a module's bundled TypeR,
-so subsequent builds cannot restore that module's older manifest versions.
+The cache context can be passed explicitly to dependency resolution and module
+generation using `--resolvedModules <path>`, also accepted by `generate`. Pre-build
+hooks invoke the TypeR checkout performing resolution, but do not retain another
+project's cache path. Resolving a project also repairs its older pre-build hooks.
 The cache must contain one selection per author/module; conflicting entries fail resolution.
 
 After resolving the complete graph, TypeD builds with
 `-p:TypeODependenciesResolved=true`. Generated dependency hooks honor this property
 so parallel MSBuild projects do not resolve and rewrite each other's dependencies
-during compilation. Other pre-build tasks still run. Ordinary command-line builds
-without this property retain dependency resolution.
+during compilation. Other pre-build tasks still run. For command-line builds that
+must preserve a project's selected versions across the entire module graph, resolve
+the project first and pass the same property to `dotnet build`. Without it, each
+pre-build hook resolves its own project's dependencies.
 
 ## Running tests
 

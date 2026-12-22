@@ -135,8 +135,7 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
         syncProjectReferences(csPath, args.projectPath, project, sub)
         syncProjectVersion(csPath, project, sub)
         removedIncludes |= removeStaleDependencies(csPath, expectedModules[sub.name], expectedNugets[sub.name])
-        if resolvedPath is not None:
-            updateResolutionHook(csPath, args.projectPath, modulecachepath, resolvedPath)
+        updateResolutionHook(csPath)
 
     stillUsed = {include for modules in expectedModules.values() for include in modules.values()}
     expectedSolutionProjects = {
@@ -273,17 +272,18 @@ def syncProjectVersion(csPath, project, sub):
         xmler.createElement(csProjXML, propertyGroups[0], "Version", project.version)
     xmler.save(csProjXML, csPath)
 
-def updateResolutionHook(csPath, projectPath, cachePath, resolvedPath):
-    """Keep module pre-build resolution on this TypeR and the root project's selected versions."""
+def updateResolutionHook(csPath):
+    """Keep pre-build resolution independent of projects that reference this module."""
     csProjXML = xmler.load(csPath)
     typerPath = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "typer.py")
-    command = '"{}" "{}" dependency -p "{}" -c "{}" --resolvedModules "{}"'.format(
-        sys.executable, typerPath, os.path.abspath(projectPath), os.path.abspath(cachePath), resolvedPath)
+    command = '"{}" "{}" dependency -p "$(MSBuildProjectDirectory)/.."'.format(
+        sys.executable, typerPath)
     modified = False
     for target in csProjXML.getElementsByTagName("Target"):
         if target.getAttribute("Name") != "PreBuild":
             continue
-        for task in target.getElementsByTagName("Exec"):
+        seenConditions = set()
+        for task in list(target.getElementsByTagName("Exec")):
             previous = task.getAttribute("Command")
             if "typer" in previous and "dependency" in previous:
                 if previous != command:
@@ -294,6 +294,12 @@ def updateResolutionHook(csPath, projectPath, cachePath, resolvedPath):
                     guard = "'$(TypeODependenciesResolved)' != 'true'"
                     task.setAttribute("Condition", "({}) And ({})".format(condition, guard) if condition else guard)
                     modified = True
+                condition = task.getAttribute("Condition")
+                if condition in seenConditions:
+                    task.parentNode.removeChild(task)
+                    modified = True
+                else:
+                    seenConditions.add(condition)
     if modified:
         xmler.save(csProjXML, csPath)
 
