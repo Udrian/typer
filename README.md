@@ -33,7 +33,8 @@ restores missing project references declared by `depends_on`.
 The cache context can be passed explicitly to dependency resolution and module
 generation using `--resolvedModules <path>`, also accepted by `generate`. Pre-build
 hooks invoke the TypeR checkout performing resolution, but do not retain another
-project's cache path. Resolving a project also repairs its older pre-build hooks.
+project's cache path. Resolving a project also repairs older pre-build hooks in the
+project and its directly referenced cached modules, even without a resolution cache.
 The cache must contain one selection per author/module; conflicting entries fail resolution.
 
 After resolving the complete graph, TypeD builds with

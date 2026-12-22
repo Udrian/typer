@@ -100,7 +100,10 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
                 moduleProduct = None
             if moduleProduct is not None:
                 for moduleSub in moduleProduct.projects:
-                    syncProjectVersion("{}/{}".format(localModulePath, moduleSub.csprojPath), moduleProduct, moduleSub)
+                    moduleCsPath = "{}/{}".format(localModulePath, moduleSub.csprojPath)
+                    syncProjectVersion(moduleCsPath, moduleProduct, moduleSub)
+                    if os.path.isfile(moduleCsPath):
+                        updateResolutionHook(moduleCsPath)
         
         localModuleProjectPath = "{0}/{1}/{1}.csproj".format(localModulePath, dependency.name)
 

@@ -1,4 +1,4 @@
-import argparse, io, json, os, subprocess, unittest, zipfile
+import argparse, io, json, os, subprocess, sys, unittest, zipfile
 from unittest import mock
 
 from scripts import dependency, product, xmler
@@ -232,6 +232,22 @@ class DoTests(TempDirTestCase):
         self.run_do()
         xml = xmler.load(self.path("cache/Udrian/TypeOCore/0.1.0/TypeOCore/TypeOCore.csproj"))
         self.assertEqual([v.firstChild.data for v in xml.getElementsByTagName("Version")], ["0.1.0"])
+
+    def test_normal_resolution_repairs_cached_dependency_hook(self):
+        self.makeModule("Core", "1.0")
+        moduleProject = "cache/Udrian/Core/1.0/Core/Core.csproj"
+        typerPath = os.path.join(os.path.dirname(os.path.dirname(dependency.__file__)), "typer.py")
+        self.write(moduleProject, CSPROJ.replace("</Project>", """
+<Target Name="PreBuild">
+  <Exec Command="&quot;{}&quot; &quot;{}&quot; dependency -p &quot;{}&quot; --resolvedModules &quot;{}&quot;"/>
+</Target></Project>""".format(sys.executable, typerPath, self.path("cache/Udrian/Core/1.0"),
+                              self.path("missing.json"))))
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Core-1.0"]})
+        self.run_do()
+
+        command = ["dotnet", "msbuild", self.path(moduleProject), "-t:PreBuild", "-v:minimal", "-nologo"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_second_run_does_not_duplicate(self):
         self.makeModule("TypeOCore", "0.1.0.dev")
