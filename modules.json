@@ -2,5 +2,6 @@
     "Udrian/TypeOCore",
     "Udrian/TypeOBasic2d",
     "Udrian/TypeODesktop",
-    "Udrian/TypeOTK"
+    "Udrian/TypeOTK",
+    "Udrian/TypeOSound"
 ]
