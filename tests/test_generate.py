@@ -192,7 +192,7 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
         self.run_generate(makeProject(self.tmp, {"name": "Foo", "version": "1"}))
         self.assertEqual(self.commands, [
             "dotnet new sln --name Foo",
-            "dotnet new classlib --name Foo",
+            "dotnet new classlib --name Foo --no-restore",
             "dotnet sln Foo.sln add Foo/Foo.csproj",
         ])
 
@@ -215,7 +215,7 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
             generate.createProjectAndSolution(makeProject(self.tmp, {"name": "Foo", "version": "1"}))
         self.assertEqual(self.commands, [
             "dotnet new sln --name Foo",
-            "dotnet new classlib --name Foo",
+            "dotnet new classlib --name Foo --no-restore",
             "dotnet sln Foo.slnx add Foo/Foo.csproj",
         ])
 
@@ -234,7 +234,7 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
         project = makeProject(self.tmp, {"name": "Foo", "version": "1", "project": [
             {"Name": "Foo"}, {"Name": "FooTest", "type": "test", "depends_on": ["Foo"]}]})
         self.run_generate(project)
-        self.assertIn("dotnet new xunit --name FooTest", self.commands)
+        self.assertIn("dotnet new xunit --name FooTest --no-restore", self.commands)
         self.assertIn("dotnet add FooTest/FooTest.csproj reference Foo/Foo.csproj", self.commands)
         self.assertIn("dotnet sln Foo.sln add FooTest/FooTest.csproj", self.commands)
 
@@ -246,7 +246,7 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
         project = makeProject(self.tmp, {"name": "Foo", "version": "1", "type": "module", "project": [
             {"Name": "Foo"}, {"Name": "TypeDFoo", "type": "dev", "depends_on": ["Foo"]}]})
         self.run_generate(project)
-        self.assertNotIn("dotnet new avalonia.app --name TypeDFoo", self.commands)
+        self.assertNotIn("dotnet new avalonia.app --name TypeDFoo --no-restore", self.commands)
         self.assertIn("dotnet add TypeDFoo/TypeDFoo.csproj reference Foo/Foo.csproj", self.commands)
         self.assertIn("dotnet sln Foo.sln add TypeDFoo/TypeDFoo.csproj", self.commands)
         xml = xmler.load("TypeDFoo/TypeDFoo.csproj")
@@ -263,7 +263,7 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
         project = makeProject(self.tmp, {"name": "Foo", "version": "1", "type": "exe", "project": [
             {"Name": "Foo"}, {"Name": "TypeDFoo", "type": "dev"}]})
         self.run_generate(project)
-        self.assertIn("dotnet new avalonia.app --name TypeDFoo", self.commands)
+        self.assertIn("dotnet new avalonia.app --name TypeDFoo --no-restore", self.commands)
         self.assertFalse(os.path.exists("TypeDFoo/App.axaml"))
         self.assertFalse(os.path.exists("TypeDFoo/Program.cs"))
 
@@ -307,8 +307,8 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
             {"Name": "FooTest", "type": "test", "depends_on": ["Foo", "Extra"]}]})
         self.run_generate(project)
         self.assertEqual([c for c in self.commands if c.startswith("dotnet new")],
-                         ["dotnet new sln --name Foo", "dotnet new classlib --name Foo",
-                          "dotnet new classlib --name Extra", "dotnet new xunit --name FooTest"])
+                         ["dotnet new sln --name Foo", "dotnet new classlib --name Foo --no-restore",
+                          "dotnet new classlib --name Extra --no-restore", "dotnet new xunit --name FooTest --no-restore"])
         references = [c for c in self.commands if " reference " in c]
         self.assertEqual(references, ["dotnet add Extra/Extra.csproj reference Foo/Foo.csproj",
                                       "dotnet add FooTest/FooTest.csproj reference Foo/Foo.csproj",
@@ -325,8 +325,8 @@ class CreateProjectAndSolutionTests(TempDirTestCase):
     def test_main_project_is_added_when_missing_from_list(self):
         project = makeProject(self.tmp, {"name": "Foo", "version": "1", "project": [{"Name": "Extra"}]})
         self.run_generate(project)
-        self.assertIn("dotnet new classlib --name Foo", self.commands)
-        self.assertIn("dotnet new classlib --name Extra", self.commands)
+        self.assertIn("dotnet new classlib --name Foo --no-restore", self.commands)
+        self.assertIn("dotnet new classlib --name Extra --no-restore", self.commands)
 
     def test_unknown_dependency_is_rejected_before_anything_is_created(self):
         project = makeProject(self.tmp, {"name": "Foo", "version": "1", "project": [

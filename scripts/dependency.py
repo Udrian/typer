@@ -19,12 +19,28 @@ def parse(parser):
     parser.add_argument('-p', '--projectPath', type=str, required=True, help="Path to project")
     parser.add_argument('--resolvedModules', type=str, help="Project TypeO/cache/modules.json to use for module versions")
     parser.add_argument('--ignoreResolvedModules', action='store_true', help="Resolve declared dependencies without using the project cache")
+    parser.add_argument('--graphOutput', type=str, help="Prepare the highest-version module graph and write its selection to this file")
+    parser.add_argument('--resolutionTyperPath', type=str, help="TypeR script to use in generated dependency hooks")
     if os.name == 'nt':
         parser.add_argument('-c', '--cachePath',   type=str, default="",    help="Path to modules cache, defaults to '{{LOCALAPPDATA}}/TypeO/ModulesCache'")
     else:
         parser.add_argument('-c', '--cachePath',   type=str, default="",    help="Path to modules cache, defaults to '{{HOME}}/TypeO/ModulesCache'")
 
 def do(args):
+    graphOutput = getattr(args, "graphOutput", None)
+    if graphOutput is not None:
+        from scripts import resolvegraph
+        from scripts import moduleinfo
+        cachePath = os.path.abspath(args.cachePath or moduleinfo.defaultCachePath())
+        with resolvegraph.cacheLock(cachePath):
+            selected, cachePath = resolvegraph.prepare(args.projectPath, cachePath)
+            entries = resolvegraph.entries(selected)
+            with open(graphOutput, "w", encoding="utf-8") as output:
+                json.dump({"Modules": entries}, output)
+            selectedModules = {key: value[0] for key, value in selected.items()}
+            args.cachePath = cachePath
+            resolveProject(args, os.path.abspath(graphOutput), selectedModules, set())
+        return
     resolvedPath = getattr(args, "resolvedModules", None)
     if resolvedPath is None and not getattr(args, "ignoreResolvedModules", False):
         candidate = os.path.join(args.projectPath, "TypeO", "cache", "modules.json")
@@ -34,7 +50,8 @@ def do(args):
     if resolvedPath is not None:
         resolvedPath = os.path.abspath(resolvedPath)
         with open(resolvedPath) as f:
-            for entry in json.load(f)["Modules"]:
+            cache = json.load(f)
+            for entry in cache["Modules"] + cache.get("AuxiliaryModules", []):
                 selected = product.Dependency("{}@{}-{}".format(entry["Author"], entry["Name"], entry["Version"]))
                 key = (selected.author, selected.name)
                 if selected.local:
@@ -103,7 +120,7 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
                     moduleCsPath = "{}/{}".format(localModulePath, moduleSub.csprojPath)
                     syncProjectVersion(moduleCsPath, moduleProduct, moduleSub)
                     if os.path.isfile(moduleCsPath):
-                        updateResolutionHook(moduleCsPath)
+                        updateResolutionHook(moduleCsPath, getattr(args, "resolutionTyperPath", None))
         
         localModuleProjectPath = "{0}/{1}/{1}.csproj".format(localModulePath, dependency.name)
 
@@ -138,7 +155,7 @@ def resolveProject(args, resolvedPath, resolvedModules, visited):
         syncProjectReferences(csPath, args.projectPath, project, sub)
         syncProjectVersion(csPath, project, sub)
         removedIncludes |= removeStaleDependencies(csPath, expectedModules[sub.name], expectedNugets[sub.name])
-        updateResolutionHook(csPath)
+        updateResolutionHook(csPath, getattr(args, "resolutionTyperPath", None))
 
     stillUsed = {include for modules in expectedModules.values() for include in modules.values()}
     expectedSolutionProjects = {
@@ -275,10 +292,10 @@ def syncProjectVersion(csPath, project, sub):
         xmler.createElement(csProjXML, propertyGroups[0], "Version", project.version)
     xmler.save(csProjXML, csPath)
 
-def updateResolutionHook(csPath):
+def updateResolutionHook(csPath, typerPath=None):
     """Keep pre-build resolution independent of projects that reference this module."""
     csProjXML = xmler.load(csPath)
-    typerPath = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "typer.py")
+    typerPath = typerPath or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "typer.py")
     command = '"{}" "{}" dependency -p "$(MSBuildProjectDirectory)/.."'.format(
         sys.executable, typerPath)
     modified = False
@@ -435,9 +452,13 @@ def resolveNuget(csProjXML, csPath, dependency):
         xmlModified = True
         return xmlModified
     else:
-        # Package doesn't exist yet - only then use dotnet add
-        os.system("dotnet add {} package {} -v {}".format(csPath, dependency.name, dependency.version))
-        return False
+        group = csProjXML.createElement("ItemGroup")
+        package = csProjXML.createElement("PackageReference")
+        package.setAttribute("Include", dependency.name)
+        package.setAttribute("Version", dependency.version)
+        group.appendChild(package)
+        csProjXML.documentElement.appendChild(group)
+        return True
 
 def resolveTypeODep(csProjXML, localModuleProjectPath, dependency):
     moduleItemGroup = xmler.getOrCreateElementWithAttribute(csProjXML, csProjXML, "ItemGroup", "Label", "TypeOModules")

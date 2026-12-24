@@ -1,4 +1,5 @@
 import os
+import tempfile
 from scripts import product, xmler, cmd, dependency
 
 def find_solution_file(projectPath, projectName):
@@ -16,6 +17,9 @@ def find_solution_file(projectPath, projectName):
 def parse(parser):
     parser.add_argument('-p', '--projectPath', type=str, required=True,       help="Path to project")
     parser.add_argument('--resolvedModules', type=str, help="Project TypeO/cache/modules.json to use for module versions")
+    parser.add_argument('--projectsOnly', action='store_true', help="Generate project files without resolving dependencies")
+    parser.add_argument('--prepareGraph', action='store_true', help="Select and prepare the complete module graph")
+    parser.add_argument('--resolutionTyperPath', type=str, help="TypeR script to use in generated dependency hooks")
     if os.name == 'nt':
         parser.add_argument('-c', '--cachePath',   type=str, default="",    help="Path to modules cache, defaults to '{{LOCALAPPDATA}}/TypeO/ModulesCache'")
     else:
@@ -27,13 +31,13 @@ def checkAndInstallPrerequisites():
 
 def createClassLib(sub):
     if not os.path.exists(sub.csprojPath):
-        cmd.exec("dotnet new classlib --name {}".format(sub.name))
+        cmd.exec("dotnet new classlib --name {} --no-restore".format(sub.name))
     if os.path.exists("{}/Class1.cs".format(sub.name)):
         os.remove("{}/Class1.cs".format(sub.name))
 
 def createDevProject(project, sub):
     if not os.path.exists(sub.csprojPath):
-        cmd.exec("dotnet new avalonia.app --name {}".format(sub.name))
+        cmd.exec("dotnet new avalonia.app --name {} --no-restore".format(sub.name))
     filesToCleanup = ["{}/App.axaml".format(sub.name),
                       "{}/App.axaml.cs".format(sub.name),
                       "{}/app.manifest".format(sub.name),
@@ -68,7 +72,7 @@ def createTestProject(sub):
     if testUsingFileExisted:
         os.rename(testUsingFile, testUsingFileTemp)
     if not os.path.exists(sub.csprojPath):
-        cmd.exec("dotnet new xunit --name {}".format(sub.name))
+        cmd.exec("dotnet new xunit --name {} --no-restore".format(sub.name))
     if os.path.exists(testUsingFile):
         os.remove(testUsingFile)
     if testUsingFileExisted:
@@ -89,7 +93,7 @@ def validateProjects(project):
             if dependency == sub.name:
                 raise ValueError("Project '{}' can't depend on itself".format(sub.name))
 
-def createProjectAndSolution(project):
+def createProjectAndSolution(project, linkProjects=True):
     validateProjects(project)
     slnFile = find_solution_file(".", project.name)
 
@@ -106,11 +110,12 @@ def createProjectAndSolution(project):
             createClassLib(sub)
 
     projectsByName = {sub.name: sub for sub in project.projects}
-    for sub in project.projects:
-        for dependency in sub.dependsOn:
-            dependencyFile = projectsByName[dependency].csprojPath
-            if not cmd.exist("dotnet list {} reference".format(sub.csprojPath), dependencyFile):
-                cmd.exec("dotnet add {} reference {}".format(sub.csprojPath, dependencyFile))
+    if linkProjects:
+        for sub in project.projects:
+            for dependency in sub.dependsOn:
+                dependencyFile = projectsByName[dependency].csprojPath
+                if not cmd.exist("dotnet list {} reference".format(sub.csprojPath), dependencyFile):
+                    cmd.exec("dotnet add {} reference {}".format(sub.csprojPath, dependencyFile))
 
     for sub in project.projects:
         if not cmd.exist("dotnet sln {} list".format(slnFile), sub.csprojPath):
@@ -373,7 +378,8 @@ def do(args):
     project = product.load(args.projectPath)
     os.chdir(args.projectPath)
     checkAndInstallPrerequisites()
-    createProjectAndSolution(project)
+    projectsOnly = getattr(args, "projectsOnly", False)
+    createProjectAndSolution(project, linkProjects=not projectsOnly)
 
     for sub in project.projects:
         csPath = "{}/{}".format(args.projectPath, sub.csprojPath)
@@ -389,6 +395,15 @@ def do(args):
         addTypeoConfigFiles(csProjXML)
         addCustomItemGroups(csProjXML, sub)
         xmler.save(csProjXML, csPath)
+
+    if projectsOnly:
+        for sub in project.projects:
+            dependency.syncProjectReferences(os.path.join(args.projectPath, sub.csprojPath), args.projectPath, project, sub)
     
     # Resolve dependencies after generating csproj files
-    dependency.do(args)
+    if getattr(args, "prepareGraph", False):
+        with tempfile.TemporaryDirectory(prefix="typeo-graph-") as directory:
+            args.graphOutput = os.path.join(directory, "modules.json")
+            dependency.do(args)
+    elif not projectsOnly:
+        dependency.do(args)

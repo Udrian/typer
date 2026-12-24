@@ -119,10 +119,14 @@ class ManipulateProjectTests(unittest.TestCase):
 class ResolveNugetTests(unittest.TestCase):
     PACKAGES = CSPROJ.replace("</Project>", '<ItemGroup><PackageReference Include="Pkg" Version="1.0"/></ItemGroup></Project>')
 
-    def test_missing_package_is_added_through_dotnet(self):
+    def test_missing_package_is_added_without_restoring(self):
+        xml = parseXml()
         with mock.patch("scripts.dependency.os.system") as system:
-            dependency.resolveNuget(parseXml(), "a.csproj", dep("Pkg-1.0;nuget"))
-        system.assert_called_once_with("dotnet add a.csproj package Pkg -v 1.0")
+            changed = dependency.resolveNuget(xml, "a.csproj", dep("Pkg-1.0;nuget"))
+        system.assert_not_called()
+        self.assertTrue(changed)
+        package, = xml.getElementsByTagName("PackageReference")
+        self.assertEqual((package.getAttribute("Include"), package.getAttribute("Version")), ("Pkg", "1.0"))
 
     def test_existing_package_version_is_not_added_again(self):
         with mock.patch("scripts.dependency.os.system") as system:
@@ -249,6 +253,20 @@ class DoTests(TempDirTestCase):
         result = subprocess.run(command, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_resolution_hooks_can_use_installed_typer_path(self):
+        self.makeModule("Core", "1.0")
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Core-1.0"]})
+        paths = ["proj/Foo/Foo.csproj", "cache/Udrian/Core/1.0/Core/Core.csproj"]
+        for path in paths:
+            self.write(path, CSPROJ.replace("</Project>", """
+<Target Name="PreBuild"><Exec Command="typer dependency -p .."/></Target></Project>"""))
+        installed = self.path("installed typer", "typer.py")
+        dependency.do(argparse.Namespace(projectPath=self.proj, cachePath=self.cache,
+                                         resolutionTyperPath=installed))
+        for path in paths:
+            command = xmler.load(self.path(path)).getElementsByTagName("Exec")[0].getAttribute("Command")
+            self.assertIn('"{}"'.format(installed), command)
+
     def test_second_run_does_not_duplicate(self):
         self.makeModule("TypeOCore", "0.1.0.dev")
         self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@TypeOCore-0.1.0.dev"]})
@@ -268,7 +286,9 @@ class DoTests(TempDirTestCase):
         self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Pkg-1.0;nuget"]})
         system, download = self.run_do()
         download.assert_not_called()
-        system.assert_called_once_with("dotnet add {} package Pkg -v 1.0".format(self.path("proj/Foo/Foo.csproj")))
+        system.assert_not_called()
+        package, = xmler.load(self.path("proj/Foo/Foo.csproj")).getElementsByTagName("PackageReference")
+        self.assertEqual((package.getAttribute("Include"), package.getAttribute("Version")), ("Pkg", "1.0"))
 
     def test_dev_nuget_dependency_skipped_without_dev_project(self):
         self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Pkg-1.0;nuget;dev"]})
@@ -505,6 +525,21 @@ class DoTests(TempDirTestCase):
                 self.assertIn("/Core/2.0/", core.getAttribute("Include"))
         self.assertEqual(json.loads(self.read("cache/Udrian/Middle/1.0/typeo.json"))["dependencies"], ["Udrian@Core-1.0"])
 
+    def test_cached_auxiliary_typed_version_survives_repeated_resolves(self):
+        self.makeModule("TypeD", "2.0")
+        self.makeModule("Top", "1.0", devName="TopDev", dependencies=["Udrian@TypeD-1.0;dev"])
+        self.makeProject({"name": "Foo", "version": "1", "dependencies": ["Udrian@Top-1.0"]})
+        self.write("proj/TypeO/cache/modules.json", json.dumps({
+            "Modules": [{"Author": "Udrian", "Name": "Top", "Version": "1.0"}],
+            "AuxiliaryModules": [{"Author": "Udrian", "Name": "TypeD", "Version": "2.0"}]}))
+
+        for _ in range(2):
+            _, download = self.run_do()
+            download.assert_not_called()
+            refs = xmler.load(self.path("cache/Udrian/Top/1.0/TopDev/TopDev.csproj")).getElementsByTagName("ProjectReference")
+            typed = next(reference for reference in refs if reference.getAttribute("Name") == "TypeD")
+            self.assertIn("/TypeD/2.0/", typed.getAttribute("Include"))
+
     def test_cached_resolution_repairs_solution_when_project_reference_is_already_current(self):
         project = "project with spaces"
         cache = "module cache with spaces"
@@ -566,9 +601,10 @@ class DoTests(TempDirTestCase):
         self.assertEqual(self.refs("Foo"), [])
         self.assertEqual(self.refs("FooDev"), ["Core", "CoreDev"])
         self.assertEqual(self.refs("FooTest"), ["Core"])
-        packageCommands = [c.args[0] for c in system.call_args_list if " package " in c.args[0]]
-        self.assertEqual(len(packageCommands), 3)
-        self.assertTrue(all(command.endswith("package Core -v 4.0") for command in packageCommands))
+        system.assert_not_called()
+        for name in ("Foo", "FooDev", "FooTest"):
+            package, = xmler.load(self.path("proj", name, name + ".csproj")).getElementsByTagName("PackageReference")
+            self.assertEqual((package.getAttribute("Include"), package.getAttribute("Version")), ("Core", "4.0"))
 
     def test_cached_local_selection_replaces_module_manifest_paths(self):
         local = self.writeTypeO("local module", {"name": "Core", "version": "2.0"})

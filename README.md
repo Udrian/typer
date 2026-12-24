@@ -30,6 +30,18 @@ Reconciliation also keeps or restores every project declared by the solution's
 own `typeo.json`, including main, dev and test projects inside `ModulesCache`, and
 restores missing project references declared by `depends_on`.
 
+Generation and dependency resolution update NuGet references without restoring each
+package separately. Run `dotnet restore` or a normal `dotnet build` after resolving;
+builds using `--no-restore` require a separate restore first.
+
+`dependency -p <path> --graphOutput <file>` selects the reachable dependency graph,
+downloads missing modules concurrently, generates their projects, and writes the
+selection to JSON. `generate -p <path> --prepareGraph` performs the same preparation
+after generating the root project. TypeD builds compatible cached modules together;
+local modules and customized solutions retain their individual build behavior.
+Installers can pass `--resolutionTyperPath <installed typer.py>` to either command
+to keep generated pre-build hooks valid after a temporary checkout is removed.
+
 The cache context can be passed explicitly to dependency resolution and module
 generation using `--resolvedModules <path>`, also accepted by `generate`. Pre-build
 hooks invoke the TypeR checkout performing resolution, but do not retain another
